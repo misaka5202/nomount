@@ -64,7 +64,7 @@ on:
         type: boolean
         default: true
       target_kernelrelease:
-        description: '设备实际 uname -r(可选, 仅用于校验 vermagic, 留空不校验)'
+        description: '设备实际 uname -r(必填) 例如 6.1.182-android14-11-xxxxx, 用于强制 vermagic 与设备一致'
         required: false
         type: string
         default: ''
@@ -270,8 +270,31 @@ jobs:
 
           cd kernel_workspace/common
 
-          # BRANCH/KMI_GENERATION 必须和 device tree BoardConfig.mk 一致:
-          # setlocalversion 会拼出 -android14-11, 这是 vermagic 的一部分。
+          # ---- vermagic 精确控制 (决定 ko 能否 insmod) ----
+          # 内核树是 zip 下载, 没有 .git。setlocalversion 的 scm_version() 会
+          # cd 到 srctree 后向上找到父目录 nomount 仓库的 .git, 拼出错误 hash
+          # (例如 -g24a7434 其实是 nomount 的 commit)。加上 LOCALVERSION_AUTO=y
+          # 会把这个错误串写进 UTS_RELEASE, vermagic 与设备内核对不上。
+          # 正解: 显式设置 CONFIG_LOCALVERSION + 关闭 LOCALVERSION_AUTO,
+          # 完全绕开 git 探测。
+          KVER="$(awk '/^VERSION = /{v=$3}/^PATCHLEVEL = /{p=$3}/^SUBLEVEL = /{s=$3}END{print v"."p"."s}' Makefile)"
+          TARGET_REL="${{ inputs.target_kernelrelease }}"
+          if [ -n "$TARGET_REL" ]; then
+            LOCAL_SUFFIX="${TARGET_REL#$KVER}"
+            echo ">>> 使用设备 uname -r 后缀: $LOCAL_SUFFIX"
+          else
+            # fallback: 从内核仓库 API 取分支 HEAD 前 12 位当 hash
+            KHASH="$(curl -fsSL "https://api.github.com/repos/${{ inputs.kernel_repo }}/commits/${{ inputs.kernel_branch }}" \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"][:12])' 2>/dev/null || echo unknown)"
+            ANDROID_REL="$(echo '${{ inputs.kmi_branch }}' | sed -E 's/-[0-9]+\.[0-9]+$//')"
+            LOCAL_SUFFIX="-$ANDROID_REL-${{ inputs.kmi_generation }}-g$KHASH"
+            echo ">>> 未提供设备 uname -r, fallback 后缀: $LOCAL_SUFFIX"
+          fi
+          echo ">>> 目标 KERNELRELEASE: ${KVER}${LOCAL_SUFFIX}"
+          echo "LOCAL_SUFFIX=$LOCAL_SUFFIX" >> "$GITHUB_ENV"
+
+          # BRANCH/KMI_GENERATION 仍传给 setlocalversion (android_release/kmi 逻辑),
+          # 但 LOCALVERSION_AUTO 关闭后 scm_version 不再被调用, 仅作兼容保留。
           KMI_FLAGS="BRANCH=${{ inputs.kmi_branch }} KMI_GENERATION=${{ inputs.kmi_generation }}"
 
           # WERROR=0: GKI 树自带的 host tools (resolve_btfids/libbpf) 在 Clang20 下
@@ -317,6 +340,15 @@ jobs:
           ./scripts/config --file out/.config -d MODULE_SIG_PROTECT || true
           ./scripts/config --file out/.config -d MODULE_SIG_ALL || true
           ./scripts/config --file out/.config -d MODULE_SIG_FORCE || true
+
+          # 关键: 显式写死版本后缀并关掉 LOCALVERSION_AUTO, 让 UTS_RELEASE
+          # = KERNELVERSION + CONFIG_LOCALVERSION, 不含任何 git 派生串。
+          ./scripts/config --file out/.config -d LOCALVERSION_AUTO || true
+          sed -i -E "s|^#? ?CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=\"${LOCAL_SUFFIX}\"|" out/.config
+          if ! grep -q '^CONFIG_LOCALVERSION=' out/.config; then
+            echo "CONFIG_LOCALVERSION=\"${LOCAL_SUFFIX}\"" >> out/.config
+          fi
+          echo ">>> CONFIG_LOCALVERSION=$(grep '^CONFIG_LOCALVERSION=' out/.config)"
 
           echo ">>> olddefconfig + modules_prepare..."
           make -j"$(nproc)" $COMMON_FLAGS olddefconfig
@@ -379,7 +411,6 @@ jobs:
             echo 'CONFIG_NOMOUNT=m' >> out/.config
           fi
           ./scripts/config --file out/.config -m NOMOUNT
-          ./scripts/config --file out/.config -d LOCALVERSION_AUTO || true
 
           echo "=== 确认配置 ==="
           grep -E '^CONFIG_NOMOUNT|^CONFIG_MODULES|^CONFIG_MODULE_SIG|^CONFIG_CFI' out/.config || true
@@ -471,18 +502,26 @@ jobs:
             *) echo "  OK: vermagic 不含 '+'" ;;
           esac
 
-          KREL_STRIPPED="${KERNELRELEASE%%-g*}"
+          # 必须完整匹配 KERNELRELEASE (含 -android14-11-<hash> 后缀)。
+          # 只比裸版本号会放过 "6.1.182" 这种退化 vermagic, 那种 ko 在设备上
+          # insmod 会被 "version magic should be ..." 直接拒绝。
           case "$VERMAGIC" in
-            *"$KREL_STRIPPED"*) echo "  OK: vermagic 内核版本与构建内核一致" ;;
-            *) echo "::warning::vermagic ($VERMAGIC) 与 KERNELRELEASE ($KERNELRELEASE) 不一致" ;;
+            *"$KERNELRELEASE"*)
+              echo "  OK: vermagic 完整包含 $KERNELRELEASE"
+              ;;
+            *)
+              echo "::error::vermagic ($VERMAGIC) 不含完整 KERNELRELEASE ($KERNELRELEASE)"
+              echo "  该 ko 在设备上会被 insmod 拒绝, 终止以避免产出不可用产物"
+              exit 1
+              ;;
           esac
 
-          # 可选: 与设备实际 uname -r 精确比对
+          # 用户提供了设备 uname -r 时, 以它为准做最终校验
           if [ -n "${{ inputs.target_kernelrelease }}" ]; then
             TARGET="${{ inputs.target_kernelrelease }}"
             case "$VERMAGIC" in
               *"$TARGET"*) echo "  OK: vermagic 匹配设备内核 $TARGET" ;;
-              *) echo "::warning::vermagic 与设备内核 $TARGET 不一致, 加载可能被拒绝" ;;
+              *) echo "::error::vermagic 与设备内核 $TARGET 不一致, 加载会被拒绝"; exit 1 ;;
             esac
           fi
 
