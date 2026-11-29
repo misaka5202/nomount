@@ -169,14 +169,14 @@ jobs:
           ./clang20/bin/clang --version | head -n1
           ls build-tools/bin/ 2>/dev/null | head -n 5
 
-      - name: 缓存内核源码与 device fragment
+      # 只缓存 device fragment (几 KB)。内核树绝不缓存: 缓存恢复的 fs/nomount/*.o
+      # 与 out/*.symvers 时间戳错乱, kbuild 会跳过 CC 只跑 MODPOST, 导致无 .ko。
+      - name: 缓存 device fragment
         id: kernel-cache
         uses: actions/cache@v5
         with:
-          path: |
-            kernel_workspace/common
-            kernel_workspace/fragments
-          key: uke-kernel-${{ inputs.kernel_repo }}-${{ inputs.kernel_branch }}-${{ inputs.device_branch }}-v1
+          path: kernel_workspace/fragments
+          key: uke-fragments-${{ inputs.device_repo }}-${{ inputs.device_branch }}-${{ github.sha }}
 
       - name: 准备内核源码与 device fragment
         run: |
@@ -203,8 +203,8 @@ jobs:
             return 1
           }
 
-          if [ -d common/fs ] && [ -d common/scripts ] && [ -f common/Makefile ]; then
-            echo ">>> 内核源码缓存命中, 跳过下载"
+          if [ -d common/fs ] && [ -d common/scripts ] && [ -f common/Makefile ] && [ -s common/out/vmlinux.symvers ]; then
+            echo ">>> 内核源码与符号表齐备, 跳过下载"
           else
             rm -rf common
             echo ">>> 下载内核树: ${{ inputs.kernel_repo }} @ ${{ inputs.kernel_branch }}"
