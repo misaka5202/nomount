@@ -424,6 +424,16 @@ jobs:
 
           cd kernel_workspace/common
 
+          # 缓存会带回上次编译的 nomount.o/.ko。kbuild 看到 .o 比源码新就跳过编译,
+          # 只跑 MODPOST 而不产出 .ko -> "未找到 nomount.ko"。每次强制清理模块产物,
+          # 保证全量重编 (nomount.ko 很小, 重编只需数秒)。注意保留刚复制进去的
+          # Module.symvers, 只删构建中间产物。
+          find fs/nomount -maxdepth 1 -type f \
+            \( -name '*.o' -o -name '*.ko' -o -name '*.mod' -o -name '*.mod.c' \
+               -o -name '*.order' -o -name '.*.cmd' -o -name 'Module.symvers' \) \
+            -delete 2>/dev/null || true
+          rm -rf fs/nomount/.tmp_versions || true
+
           KMI_FLAGS="BRANCH=${{ inputs.kmi_branch }} KMI_GENERATION=${{ inputs.kmi_generation }}"
           COMMON_FLAGS="LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
             CC=clang LD=ld.lld HOSTCC=clang HOSTLD=ld.lld O=out
