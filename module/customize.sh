@@ -28,22 +28,31 @@ fi
 mv "$MODPATH/bin/nm-$ARCH_BIN" "$MODPATH/bin/nm"
 set_perm "$MODPATH/bin/nm" 0 0 0755
 
-mkdir -p "/data/adb/$ROOT_IMP/bin"
-if ln -sf "/data/adb/modules/nomount/bin/nm" "/data/adb/$ROOT_IMP/bin/nm"; then
-  ui_print "- Symlink created."
-else
-  ui_print "! Failed to create 'nm' symlink, skipping.."
-fi
-
 mv "$MODPATH/bin/lkmloader-$ARCH_BIN" "$MODPATH/lkm/lkmloader"
 set_perm "$MODPATH/lkm/lkmloader" 0 0 0755
 rm -rf "$MODPATH"/bin/nm-* "$MODPATH"/bin/lkmloader-*
 
 try_load_ko() {
   local output
+  local root_cmd=""
 
-  output=$("$MODPATH/lkm/lkmloader" "$1" 2>&1)
-  if "$MODPATH/bin/nm" version >/dev/null 2>&1; then
+  if command -v ksud >/dev/null 2>&1 && ksud -h 2>&1 | grep -qE '(^|[[:space:]])insmod([[:space:]]|$)'; then
+    root_cmd="ksud"
+  elif command -v apd >/dev/null 2>&1 && apd -h 2>&1 | grep -qE '(^|[[:space:]])insmod([[:space:]]|$)'; then
+    root_cmd="apd"
+  fi
+
+  if [ -n "$root_cmd" ]; then
+    if output=$("$root_cmd" insmod "$1" 2>&1) && "$MODPATH/bin/nm" version >/dev/null 2>&1; then
+      return 0
+    fi
+    if echo "$output" | grep -qi "File exists"; then
+      return 0
+    fi
+    ui_print "  [!] $root_cmd insmod failed: $output"
+  fi
+
+  if output=$("$MODPATH/lkm/lkmloader" "$1" 2>&1) && "$MODPATH/bin/nm" version >/dev/null 2>&1; then
     return 0
   fi
 
@@ -51,7 +60,37 @@ try_load_ko() {
     return 0
   fi
 
-  ui_print "  $output"
+  ui_print "  [!] lkmloader failed: $output"
+  return 1
+}
+
+load_ko_for_kernel() {
+  local kver="$1" akver="$2" arch_sfx="$3"
+  local exact="$MODPATH/lkm/nomount-${akver}-${kver}${arch_sfx}.ko"
+  local mod
+  local found=0
+
+  if [ -n "$akver" ] && [ -f "$exact" ]; then
+    found=1
+    ui_print "  [*] Trying: ${exact##*/}"
+    if try_load_ko "$exact"; then
+      mv "$exact" "$MODPATH/lkm/nomount.ko"
+      return 0
+    fi
+  fi
+
+  for mod in "$MODPATH"/lkm/nomount*-${kver}${arch_sfx}.ko; do
+    [ -f "$mod" ] || continue
+    [ "$mod" = "$exact" ] && continue
+    found=1
+    ui_print "  [*] Trying fallback: ${mod##*/}"
+    if try_load_ko "$mod"; then
+      mv "$mod" "$MODPATH/lkm/nomount.ko"
+      return 0
+    fi
+  done
+
+  [ "$found" = 0 ] && return 2
   return 1
 }
 
@@ -96,35 +135,21 @@ elif [ "$LKM_RUNNING" = true ]; then
   ui_print "  [*] Active LKM detected."
   ui_print "  [*] Verifying new driver (no unload)..."
 
-  EXACT="$MODPATH/lkm/nomount-${AKVER}-${KVER}${ARCH_SFX}.ko"
-  CANDIDATE=""
+  load_ko_for_kernel "$KVER" "$AKVER" "$ARCH_SFX"
+  KO_RC=$?
 
-  if [ -n "$AKVER" ] && [ -f "$EXACT" ]; then
-    CANDIDATE="$EXACT"
-  else
-    for mod in "$MODPATH"/lkm/nomount*-${KVER}${ARCH_SFX}.ko; do
-      [ -f "$mod" ] || continue
-      CANDIDATE="$mod"
-      break
-    done
-  fi
-
-  if [ -n "$CANDIDATE" ]; then
-    ui_print "  [*] Testing candidate: ${CANDIDATE##*/}"
-    if try_load_ko "$CANDIDATE"; then
-      mv "$CANDIDATE" "$MODPATH/lkm/nomount.ko"
-      STAGED_FOR_REBOOT=true
-      ui_print "  [+] New driver verified and staged for the next reboot."
-    else
-      ui_print "  [!] New driver failed verification; keeping the running one."
-      if [ -f "$OLD_MODPATH/lkm/nomount.ko" ]; then
-        mkdir -p "$MODPATH/lkm"
-        cp "$OLD_MODPATH/lkm/nomount.ko" "$MODPATH/lkm/nomount.ko"
-        cp "$OLD_MODPATH/bin/nm" "$MODPATH/bin/nm" 2>/dev/null && set_perm "$MODPATH/bin/nm" 0 0 0755
-      fi
-    fi
-  else
+  if [ "$KO_RC" = 0 ]; then
+    STAGED_FOR_REBOOT=true
+    ui_print "  [+] New driver verified and staged for the next reboot."
+  elif [ "$KO_RC" = 2 ]; then
     ui_print "  [*] No new KO shipped; keeping the running driver as is."
+  else
+    ui_print "  [!] New driver failed verification; keeping the running one."
+    if [ -f "$OLD_MODPATH/lkm/nomount.ko" ]; then
+      mkdir -p "$MODPATH/lkm"
+      cp "$OLD_MODPATH/lkm/nomount.ko" "$MODPATH/lkm/nomount.ko"
+      cp "$OLD_MODPATH/bin/nm" "$MODPATH/bin/nm" 2>/dev/null && set_perm "$MODPATH/bin/nm" 0 0 0755
+    fi
   fi
 
   rm -f "$MODPATH"/lkm/nomount-*.ko
@@ -132,25 +157,8 @@ elif [ "$LKM_RUNNING" = true ]; then
 else
   ui_print "  [*] Built-in support not found. Attempting LKM injection..."
 
-  EXACT="$MODPATH/lkm/nomount-${AKVER}-${KVER}${ARCH_SFX}.ko"
-  CANDIDATE=""
-
-  if [ -n "$AKVER" ] && [ -f "$EXACT" ]; then
-    CANDIDATE="$EXACT"
-  else
-    for mod in "$MODPATH"/lkm/nomount*-${KVER}${ARCH_SFX}.ko; do
-      [ -f "$mod" ] || continue
-      CANDIDATE="$mod"
-      break
-    done
-  fi
-
-  if [ -n "$CANDIDATE" ]; then
-    ui_print "  [*] Trying: ${CANDIDATE##*/}"
-    if try_load_ko "$CANDIDATE"; then
-      mv "$CANDIDATE" "$MODPATH/lkm/nomount.ko"
-      LOADED_FRESH=true
-    fi
+  if load_ko_for_kernel "$KVER" "$AKVER" "$ARCH_SFX"; then
+    LOADED_FRESH=true
   fi
 
   if [ "$LOADED_FRESH" = false ] && [ -f "$OLD_MODPATH/lkm/nomount.ko" ]; then
@@ -211,7 +219,7 @@ if [ "$NM_CURRENT_VER" -lt "$NM_REQUIRED_VER" ]; then
     ui_print "* [!] KERNEL DRIVER TOO OLD                       *"
     ui_print "***************************************************"
     ui_print "* Current driver: v${NM_CURRENT_VER}              *"
-    ui_print "* Required:       v${NM_REQUIRED_VER}             *"
+    ui_print "* Required:       v${NM_REQUIRED_VER} as minimum  *"
     ui_print "*                                                 *"
     ui_print "* No compatible driver update is available for    *"
     ui_print "* this kernel. Update your kernel first, then     *"
@@ -235,5 +243,12 @@ fi
 NOMOUNT_DATA="/data/adb/nomount"
 mkdir -p "$NOMOUNT_DATA"
 rm -f "$NOMOUNT_DATA/.booting"
+
+mkdir -p "/data/adb/$ROOT_IMP/bin"
+if ln -sf "/data/adb/modules/nomount/bin/nm" "/data/adb/$ROOT_IMP/bin/nm"; then
+  ui_print "- Symlink created."
+else
+  ui_print "! Failed to create 'nm' symlink, skipping.."
+fi
 
 ui_print "- Installation complete."
