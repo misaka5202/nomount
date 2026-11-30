@@ -370,16 +370,24 @@ jobs:
           # 发布的文件 (如 drivers/misc/hwid/Kconfig)。为缺失的 source
           # 目标建空占位让 Kconfig 能解析; 这些子系统符号设备 config 里
           # 大多也没有, 空占位不影响 struct module 布局。
+          # 小米官方 OSS 树"开源一半": 部分 Kconfig source 指向未随源码
+          # 发布的文件 (如 drivers/misc/hwid/Kconfig)。扫描所有 Kconfig 的
+          # source/rsource 目标, 为缺失者建空占位让 Kconfig 能解析。
+          # 小米官方 OSS 树"开源一半": 部分 Kconfig source 指向未发布的文件
+          # (如 drivers/misc/hwid/Kconfig)。提取 source 引号内路径, 为缺失者
+          # 建空占位让 Kconfig 能解析。用 awk 提取避免 sed 捕获组转义问题。
           echo ">>> 修复缺失的 Kconfig source"
           missing_fixed=0
+          grep -rhoE 'source[[:space:]]+"[^"]+"' --include=Kconfig --include='Kconfig.*' . 2>/dev/null             | awk -F'"' '{print $2}' | sort -u > /tmp/kconfig_refs.txt
           while IFS= read -r ref; do
             [ -n "$ref" ] || continue
-            case "$ref" in /*|\$*) continue;; esac
+            case "$ref" in /*|*'$'*) continue;; esac
             if [ ! -e "$ref" ]; then
-              mkdir -p "$(dirname "$ref")" 2>/dev/null && : > "$ref" && missing_fixed=$((missing_fixed+1))
+              mkdir -p "$(dirname "$ref")" 2>/dev/null && : > "$ref"
+              missing_fixed=$((missing_fixed+1))
               echo "  占位: $ref"
             fi
-          done < <(grep -rhoE '(source|rsource)[[:space:]]+"[^"]+"' --include=Kconfig --include='Kconfig.*' . 2>/dev/null | sed -E 's/^(source|rsource)[[:space:]]+"([^"]+)"/\2/' | sort -u | head -300)
+          done < /tmp/kconfig_refs.txt
           echo "  已补 $missing_fixed 个缺失 Kconfig"
 
           make -j"$(nproc)" $FLAGS gki_defconfig
