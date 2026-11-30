@@ -505,7 +505,9 @@ jobs:
           cp -f out/vmlinux.symvers fs/nomount/Module.symvers
           cp -f out/vmlinux.symvers Module.symvers
 
-          export KBUILD_EXTRA_SYMBOLS="$PWD/out/vmlinux.symvers"
+          # 不再 export KBUILD_EXTRA_SYMBOLS: modpost 已从 extmod 目录的
+          # Module.symvers 读到同一份符号表, 再经 EXTRA_SYMBOLS 喂一遍会
+          # 触发 "exported twice" (uke LineageOS 树的 modpost 严格报错)。
           # 命令行变量双保险: 即使 auto.conf 异常, obj-m 也会被填上
           make -j"$(nproc)" $FLAGS CONFIG_NOMOUNT=m M="$PWD/fs/nomount" modules
 
