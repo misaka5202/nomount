@@ -233,6 +233,18 @@ jobs:
           echo "=== 确认 setlocalversion 已去掉 + 逻辑 ==="
           grep -n 'scm:++|res="$res"' common/scripts/setlocalversion | head -n 5 || true
 
+          # 排除不兼容的 OPlus vendor 驱动 (参考 cctv18/oppo_oplus_realme_sm8650:
+          # "排除官方源码中不必要的 vendor 源码参与")。
+          # drivers/soc/oplus/storage/common/io_metrics/block_metrics.c 用了旧内核
+          # API (REQ_OP_WRITE_SAME / rq_disk), 在 GKI 6.1 headers 下编不过, 会让
+          # make vmlinux 失败 -> 无法生成 Module.symvers -> nomount.ko 编不出。
+          # 该驱动与 nomount 依赖的 VFS 符号无关, 直接把它从 Makefile 摘除。
+          echo ">>> 摘除不兼容 vendor 驱动 block_metrics.o"
+          while IFS= read -r mk; do
+            sed -i -E '/block_metrics\.o/s/^([[:space:]]*[^#])/#\1/' "$mk"
+          done < <(grep -rl 'block_metrics\.o' common/drivers/soc/oplus --include=Makefile --include='Makefile.*' 2>/dev/null || true)
+          grep -rn 'block_metrics.o' common/drivers/soc/oplus --include=Makefile 2>/dev/null | head -5 || true
+
       - name: 生成内核配置 + modules_prepare
         run: |
           set -euo pipefail
