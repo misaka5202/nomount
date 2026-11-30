@@ -14,25 +14,25 @@ on:
   workflow_dispatch:
     inputs:
       kernel_repo:
-        description: 'OPPO 内核源码仓库'
+        description: 'uke 内核源码仓库 (原 Xiaomi-Pad-7-Development 树已删除, 迁至 LineageOS)'
         required: false
         type: string
-        default: 'Xiaomi-Pad-7-Development/android_kernel_xiaomi_sm8635'
+        default: 'LineageOS/android_kernel_xiaomi_sm8635'
       kernel_branch:
-        description: 'OPPO 内核源码分支'
+        description: 'uke 内核源码分支'
         required: false
         type: string
-        default: 'sixteen'
+        default: 'lineage-24.0'
       modules_repo:
-        description: 'OPPO 内核模块仓库(提供 vendor/oplus)'
+        description: 'uke 内核模块仓库'
         required: false
         type: string
-        default: 'Xiaomi-Pad-7-Development/android_kernel_xiaomi_sm8635-modules'
+        default: 'LineageOS/android_kernel_xiaomi_sm8635-modules'
       modules_branch:
-        description: 'OPPO 内核模块分支'
+        description: 'uke 内核模块分支'
         required: false
         type: string
-        default: 'sixteen'
+        default: 'lineage-24.0'
       nomount_ref:
         description: 'nomount 源码版本(留空用当前分支)'
         required: false
