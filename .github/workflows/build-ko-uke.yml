@@ -170,8 +170,8 @@ jobs:
             return 1
           }
 
-          if [ -d common/fs ] && [ -d vendor/oplus/kernel ]; then
-            echo ">>> 内核源码与 vendor 缓存命中, 跳过下载"
+          if [ -d common/fs ] && [ -f common/Makefile ]; then
+            echo ">>> 内核源码缓存命中, 跳过下载"
           else
             rm -rf common vendor
 
@@ -189,13 +189,17 @@ jobs:
               "https://github.com/${{ inputs.modules_repo }}/archive/refs/heads/${{ inputs.modules_branch }}.zip" \
               modules.zip
             unzip -q -o modules.zip
-            MODSRC="$(find . -maxdepth 1 -type d -name 'android_kernel_modules_*' | head -n1)"
-            mv "$MODSRC" modules
+            MODSRC="$(find . -maxdepth 1 -type d -name 'android_kernel*modules*' | head -n1)"
+            if [ -n "$MODSRC" ]; then mv "$MODSRC" modules; else mkdir -p modules; fi
             rm -f modules.zip
 
-            # 关键: 内核树里 drivers/soc/oplus/* 指向 ../../../../vendor/oplus/kernel/...
-            # 从 common/drivers/soc/oplus 往上 4 级 = kernel_workspace/, 所以 vendor 放这里
-            cp -r modules/vendor vendor
+            # uke (Xiaomi sm8635) 树无 oplus 符号链接, vendor 目录可能不存在。
+            # 存在才复制 (OPPO 原版需要它解析 drivers/soc/oplus 符号链接)。
+            if [ -d modules/vendor ]; then
+              cp -r modules/vendor vendor
+            else
+              echo ">>> uke 树无 vendor/oplus, 跳过 vendor 复制"
+            fi
             rm -rf modules
           fi
 
