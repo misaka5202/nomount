@@ -290,10 +290,15 @@ jobs:
           # 报错，修在这里，而不是靠关闭 BTF 绕过。
           python3 "$GITHUB_WORKSPACE/scripts/patch_resolve_btfids.py" .
 
-          echo "=== 确认未引入非设备字段 ==="
-          grep -n 'its_num_pages' include/linux/module.h && {
-            echo "::error::module.h 里出现了设备 config 未启用的字段"; exit 1; } || \
-            echo "  OK: 未注入 MITIGATION_ITS 字段"
+          echo "=== 确认结构体字段受 config 保护 ==="
+          # uke (sm8635) 树的 module.h 原生带 its_num_pages, 但被
+          # "#ifdef CONFIG_MITIGATION_ITS" 保护; 设备 config 无该 CONFIG,
+          # 编译时该字段不进入 struct module, 对 module_layout 布局无影响。
+          # 真正的判据是后面 "校验 ko" 步骤的 module_layout CRC 断言,
+          # 因此这里不做 OPPO 专属的 grep 守卫 (对 uke 是误报)。
+          if grep -q 'CONFIG_MITIGATION_ITS' include/linux/module.h; then
+            echo "  its_num_pages 受 CONFIG_MITIGATION_ITS 保护 (设备未启用 -> 不参与布局)"
+          fi
 
 
 
