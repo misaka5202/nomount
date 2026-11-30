@@ -595,7 +595,12 @@ jobs:
           OUT="$WORKDIR/artifacts"
           mkdir -p "$OUT"
 
-          FINAL="$OUT/${{ inputs.ko_name }}-${KERNELRELEASE}.ko"
+          # 产物名必须符合模块加载器的匹配规则 (customize.sh):
+          #   KVER=$(uname -r | cut -d'.' -f1,2) -> "6.1"
+          #   精确名 nomount-android14-6.1.ko, 或 fallback nomount*-6.1.ko
+          # 绝不能拼完整 KERNELRELEASE 后缀, 否则 found=0 -> 模块被禁用 ->
+          # "Kernel not patched or module failed to load"。
+          FINAL="$OUT/${{ inputs.ko_name }}.ko"
           cp "$KO" "$FINAL"
           llvm-strip --strip-debug "$FINAL" 2>/dev/null || true
 
