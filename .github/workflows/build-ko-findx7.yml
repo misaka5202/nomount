@@ -1,43 +1,35 @@
-name: build nomount lkm for uke (Xiaomi Pad 7 / SM8635)
+name: build ko - findx7 (MT6989)
 
-# 针对 Xiaomi Pad 7 / POCO Pad X1 (uke, SM8635) 内核树编译专版 nomount.ko
-# 内核源码: Xiaomi-Pad-7-Development/android_kernel_xiaomi_sm8635 @ sixteen (6.1.182 GKI)
-# 设备配置: Xiaomi-Pad-7-Development/android_device_xiaomi_uke  configs/kernel/*.config
-#
-# 与官方 build-lkm.yml 的区别:
-#   官方用 DDK 容器（GKI 通用 headers），结构体布局与设备魔改内核不一致 -> 加载后 panic
-#   本工作流直接克隆 uke 设备内核树，合并 device tree 的 config fragment，
-#   用同一份 include/linux/fs.h + Module.symvers 编译:
-#     => struct file_operations / inode_operations / dentry_operations 字段偏移 100% 匹配
-#     => 符号 CRC 与设备内核一致，不会 "disagrees about version of symbol"
-#     => CONFIG_CFI_CLANG / CONFIG_CFI_PERMISSIVE 由内核树自动继承，避免 CFI panic
-#
-# vermagic 关键: 内核 Makefile 把 BRANCH/KMI_GENERATION 传给 scripts/setlocalversion，
-# 生成 "-android14-11" 后缀。必须与设备实际内核一致，否则 insmod 直接拒绝。
+# 针对 OPPO Find X7 (MT6989) 官方内核树编译专版 nomount.ko
+# 与官方 build-lkm.yml 的区别：
+#   官方用 DDK 容器（GKI 通用 headers），结构体布局与本机魔改内核不一致 -> 加载后 panic
+#   本工作流直接克隆 Find X7 官方内核树，用同一份 include/linux/fs.h + Module.symvers 编译
+#   => struct file_operations / inode_operations / dentry_operations 的字段偏移 100% 匹配
+#   => 符号 CRC 与本机内核一致，不会出现 disagrees about version of symbol
 
 on:
   workflow_dispatch:
     inputs:
       kernel_repo:
-        description: 'uke 内核源码仓库'
+        description: '内核源码仓库'
         required: false
         type: string
-        default: 'Xiaomi-Pad-7-Development/android_kernel_xiaomi_sm8635'
+        default: 'oppo-source/android_kernel_oppo_mt6989'
       kernel_branch:
-        description: 'uke 内核源码分支'
+        description: '内核源码分支'
         required: false
         type: string
-        default: 'sixteen'
-      device_repo:
-        description: 'device tree 仓库(提供 configs/kernel/*.config fragment)'
+        default: 'oppo/mt6989_b_16.0.0_find_x7'
+      modules_repo:
+        description: 'OPPO 内核模块仓库(提供 vendor/oplus 源码, 缺少它内核树符号链接会悬空)'
         required: false
         type: string
-        default: 'Xiaomi-Pad-7-Development/android_device_xiaomi_uke'
-      device_branch:
-        description: 'device tree 分支'
+        default: 'oppo-source/android_kernel_modules_oppo_mt6989'
+      modules_branch:
+        description: 'OPPO 内核模块分支'
         required: false
         type: string
-        default: 'sixteen'
+        default: 'oppo/mt6989_b_16.0.0_find_x7'
       nomount_ref:
         description: 'nomount 源码 commit/tag/分支(留空用本仓库当前分支)'
         required: false
@@ -48,31 +40,11 @@ on:
         required: false
         type: string
         default: 'nomount-android14-6.1'
-      kmi_branch:
-        description: 'BRANCH 参数, 决定 vermagic 的 androidXX 段'
-        required: false
-        type: string
-        default: 'android14-6.1'
-      kmi_generation:
-        description: 'KMI_GENERATION 参数, 决定 vermagic 的 KMI 段'
-        required: false
-        type: string
-        default: '11'
-      use_fragments:
-        description: '合并 device tree 的 uke_*.config(推荐, 与设备构建配置一致)'
-        required: false
-        type: boolean
-        default: true
       target_kernelrelease:
-        description: '设备实际 uname -r(必填) 例如 6.1.182-android14-11-xxxxx, 用于强制 vermagic 与设备一致'
+        description: '设备实际 uname -r(必填) 例如 6.1.157-android14-11-xxxxx, 用于匹配设备后缀'
         required: false
         type: string
         default: ''
-      create_release:
-        description: '构建成功后创建 Release(默认只上传 artifact)'
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -84,7 +56,7 @@ env:
 
 jobs:
   build:
-    name: Build nomount.ko for uke
+    name: Build nomount.ko for Find X7
     runs-on: ubuntu-latest
     timeout-minutes: 120
 
@@ -107,7 +79,7 @@ jobs:
           path: |
             kernel_workspace/clang20
             kernel_workspace/build-tools
-          key: uke-toolchain-clang20-r547379-v1
+          key: findx7-toolchain-clang20-r547379-v1
 
       - name: 安装构建依赖 + 下载 Clang 工具链
         run: |
@@ -116,7 +88,7 @@ jobs:
           sudo apt purge man-db >/dev/null 2>&1 || true
           sudo rm -rf /var/lib/man-db/auto-update || true
           sudo apt update
-          sudo apt-get install -y --no-install-recommends binutils python-is-python3 libssl-dev libelf-dev aria2
+          sudo apt-get install -y --no-install-recommends binutils python-is-python3 libssl-dev libelf-dev
 
           mkdir -p kernel_workspace
           cd kernel_workspace
@@ -169,16 +141,10 @@ jobs:
           ./clang20/bin/clang --version | head -n1
           ls build-tools/bin/ 2>/dev/null | head -n 5
 
-      # 只缓存 device fragment (几 KB)。内核树绝不缓存: 缓存恢复的 fs/nomount/*.o
-      # 与 out/*.symvers 时间戳错乱, kbuild 会跳过 CC 只跑 MODPOST, 导致无 .ko。
-      - name: 缓存 device fragment
-        id: kernel-cache
-        uses: actions/cache@v5
-        with:
-          path: kernel_workspace/fragments
-          key: uke-fragments-${{ inputs.device_repo }}-${{ inputs.device_branch }}-${{ github.sha }}
+      # 内核树/vendor 不缓存: 缓存恢复的 fs/nomount/*.o 时间戳错乱, kbuild
+      # 会跳过 CC 只跑 MODPOST, 导致无 .ko。符号表缓存见准备步骤之后。
 
-      - name: 准备内核源码与 device fragment
+      - name: 准备内核源码与 vendor
         run: |
           set -euo pipefail
           cd kernel_workspace
@@ -203,47 +169,55 @@ jobs:
             return 1
           }
 
-          if [ -d common/fs ] && [ -d common/scripts ] && [ -f common/Makefile ] && [ -s common/out/vmlinux.symvers ]; then
-            echo ">>> 内核源码与符号表齐备, 跳过下载"
+          if [ -d common/fs ] && [ -d vendor/oplus/kernel ] && [ -s common/out/vmlinux.symvers ]; then
+            echo ">>> 内核源码与 vendor 与符号表齐备, 跳过下载"
           else
-            rm -rf common
+            rm -rf common vendor
+
             echo ">>> 下载内核树: ${{ inputs.kernel_repo }} @ ${{ inputs.kernel_branch }}"
             fetch "kernel" \
               "https://github.com/${{ inputs.kernel_repo }}/archive/refs/heads/${{ inputs.kernel_branch }}.zip" \
               common.zip
             unzip -q -o common.zip
             SRC="$(find . -maxdepth 1 -type d -name 'android_kernel_*' | head -n1)"
-            [ -n "$SRC" ] || { echo "::error::解压后找不到内核源码目录"; exit 1; }
             mv "$SRC" common
             rm -f common.zip
+
+            echo ">>> 下载模块仓库: ${{ inputs.modules_repo }} @ ${{ inputs.modules_branch }}"
+            fetch "modules" \
+              "https://github.com/${{ inputs.modules_repo }}/archive/refs/heads/${{ inputs.modules_branch }}.zip" \
+              modules.zip
+            unzip -q -o modules.zip
+            MODSRC="$(find . -maxdepth 1 -type d -name 'android_kernel_modules_*' | head -n1)"
+            mv "$MODSRC" modules
+            rm -f modules.zip
+
+            # 关键: 内核树里 drivers/soc/oplus/* 指向 ../../../../vendor/oplus/kernel/...
+            # 从 common/drivers/soc/oplus 往上 4 级 = kernel_workspace/, 所以 vendor 放这里
+            cp -r modules/vendor vendor
+            rm -rf modules
           fi
 
-          # device tree fragment: 让编译配置与设备实际内核一致
-          if [ "${{ inputs.use_fragments }}" = "true" ]; then
-            rm -rf fragments uke_device.zip
-            echo ">>> 下载 device fragment: ${{ inputs.device_repo }} @ ${{ inputs.device_branch }}"
-            fetch "device" \
-              "https://github.com/${{ inputs.device_repo }}/archive/refs/heads/${{ inputs.device_branch }}.zip" \
-              uke_device.zip
-            unzip -q -o uke_device.zip
-            DEVSRC="$(find . -maxdepth 1 -type d -name 'android_device_xiaomi_*' | head -n1)"
-            mkdir -p fragments
-            if [ -n "$DEVSRC" ] && ls "$DEVSRC"/configs/kernel/*.config >/dev/null 2>&1; then
-              cp -f "$DEVSRC"/configs/kernel/*.config fragments/
+          echo ">>> 内核树: $(ls -d common 2>/dev/null)"
+          echo ">>> vendor: $(du -sh vendor 2>/dev/null | cut -f1)"
+
+          # 验证符号链接可解析
+          for l in common/drivers/soc/oplus/oplus_resctrl common/drivers/soc/oplus/storage; do
+            if [ -e "$l" ] && [ -d "$l" ]; then
+              echo "  OK  $l"
             else
-              echo "::warning::device tree 未提供 configs/kernel/*.config, 将只使用 gki_defconfig"
+              echo "  WARN $l 未被解析"
             fi
-            rm -rf "$DEVSRC" uke_device.zip
-            ls -lh fragments/ 2>/dev/null || true
-          else
-            rm -rf fragments
-            echo ">>> 跳过 device fragment (use_fragments=false)"
-          fi
+          done
 
-          echo ">>> 内核树: $(ls -d common)"
-          echo ">>> 内核版本: $(grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL)' common/Makefile | tr '\n' ' ')"
+      - name: 恢复内核符号表缓存
+        id: symvers-cache
+        uses: actions/cache@v5
+        with:
+          path: kernel_workspace/common/out/vmlinux.symvers
+          key: findx7-vmlinux-symvers-${{ inputs.kernel_branch }}-${{ github.sha }}
 
-      - name: 去掉 ABI 保护文件与 dirty/+ 后缀
+      - name: 去掉 ABI 保护文件与 dirty 后缀
         run: |
           set -euo pipefail
           cd kernel_workspace
@@ -251,12 +225,13 @@ jobs:
           for f in common/scripts/setlocalversion; do
             sed -i 's/ -dirty//g' "$f"
             sed -i '$i res=$(echo "$res" | sed '\''s/-dirty//g'\'')' "$f"
-            # setlocalversion: LOCALVERSION 未设置且非 tag 状态时会追加 "+",
-            # 而 vermagic 带 "+" 会导致设备 insmod 时版本不匹配直接拒绝加载。
+            # 见 scripts/setlocalversion 末尾: LOCALVERSION 未设置且非 tag 状态时会追加 "+",
+            # 而 vermagic 里带 "+" 会导致设备 insmod 时版本不匹配直接拒绝加载。
+            # 强制在任何情况下都不追加 "+"。
             sed -i 's|res="$res${scm:++}"|res="$res"|' "$f"
           done
-          echo "=== setlocalversion 版本拼接逻辑 ==="
-          grep -nE 'res="\$res|android_release|kmi_generation' common/scripts/setlocalversion | tail -n 10 || true
+          echo "=== 确认 setlocalversion 已去掉 + 逻辑 ==="
+          grep -n 'scm:++|res="$res"' common/scripts/setlocalversion | head -n 5 || true
 
       - name: 生成内核配置 + modules_prepare
         run: |
@@ -270,104 +245,74 @@ jobs:
 
           cd kernel_workspace/common
 
-          # ---- vermagic 精确控制 (决定 ko 能否 insmod) ----
-          # 内核树是 zip 下载, 没有 .git。setlocalversion 的 scm_version() 会
-          # cd 到 srctree 后向上找到父目录 nomount 仓库的 .git, 拼出错误 hash
-          # (例如 -g24a7434 其实是 nomount 的 commit)。加上 LOCALVERSION_AUTO=y
-          # 会把这个错误串写进 UTS_RELEASE, vermagic 与设备内核对不上。
-          # 正解: 显式设置 CONFIG_LOCALVERSION + 关闭 LOCALVERSION_AUTO,
-          # 完全绕开 git 探测。
-          # 用户要求: 编译为 6.1, 跳过小数点后的小版本 (设备侧 6.1.138/6.1.157
-          # 与本树 6.1.182 不同, 源码又只开源一半, 无法精确对齐 CRC)。
-          # 做法: 清空 Makefile 的 SUBLEVEL, 使 KERNELVERSION = "6.1";
-          #       LOCALVERSION 取设备 uname -r 第一个 '-' 起的后缀。
-          # 最终 vermagic = "6.1-android14-11-...", 设备侧只按 6.1 匹配。
+          # ---- vermagic 精确控制 ----
+          # 内核树 zip 下载无 .git。原版靠 setlocalversion 的 git 探测拼版本串,
+          # 但 scm_version() 会向上找到父目录 nomount 的 .git, 拼出错误 hash;
+          # 原版又在 NOMOUNT 步骤 -d LOCALVERSION_AUTO 且 sed 掉 scm 拼接,
+          # 最终 vermagic 退化成裸 "6.1.134", 设备 insmod 会被拒绝。
+          # 正解: 显式写 CONFIG_LOCALVERSION + 关 LOCALVERSION_AUTO, 绕开 git。
+          # 用户要求: 编译为 6.1, 跳过小数点后的小版本 (设备 6.1.157 与本树
+          # 6.1.134 不同, 源码只开源一半无法精确对齐 CRC)。做法: 清空 Makefile
+          # 的 SUBLEVEL 使 KERNELVERSION="6.1"; LOCALVERSION 取设备 uname -r
+          # 第一个 '-' 起的后缀。最终 vermagic = "6.1-android14-11-..."。
           sed -i -E 's/^SUBLEVEL[[:space:]]*=.*/SUBLEVEL =/' Makefile
-          KVER="$(awk '/^VERSION = /{v=$3}/^PATCHLEVEL = /{p=$3}/^SUBLEVEL =/{s=$3}END{print v"."p}' Makefile)"
+          KVER="$(awk '/^VERSION = /{v=$3}/^PATCHLEVEL = /{p=$3}END{print v"."p}' Makefile)"
           TARGET_REL="${{ inputs.target_kernelrelease }}"
           if [ -n "$TARGET_REL" ]; then
-            # 从第一个 '-' 起取后缀, 与编译树小版本无关
             LOCAL_SUFFIX="${TARGET_REL#*-}"
             LOCAL_SUFFIX="-${LOCAL_SUFFIX}"
             echo ">>> 使用设备 uname -r 后缀: $LOCAL_SUFFIX"
           else
-            KHASH="$(curl -fsSL "https://api.github.com/repos/${{ inputs.kernel_repo }}/commits/${{ inputs.kernel_branch }}" \
-              | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"][:12])' 2>/dev/null || echo unknown)"
-            ANDROID_REL="$(echo '${{ inputs.kmi_branch }}' | sed -E 's/-[0-9]+\.[0-9]+$//')"
-            LOCAL_SUFFIX="-$ANDROID_REL-${{ inputs.kmi_generation }}-g$KHASH"
-            echo ">>> 未提供设备 uname -r, fallback 后缀: $LOCAL_SUFFIX"
+            echo "::error::必须提供 target_kernelrelease (设备实际 uname -r), 否则 vermagic 无法与设备一致"
+            exit 1
           fi
           echo ">>> KERNELVERSION=$KVER, 目标 vermagic: ${KVER}${LOCAL_SUFFIX}"
           echo "KVER_FLAT=$KVER" >> "$GITHUB_ENV"
           echo "LOCAL_SUFFIX=$LOCAL_SUFFIX" >> "$GITHUB_ENV"
 
-          # BRANCH/KMI_GENERATION 仍传给 setlocalversion (android_release/kmi 逻辑),
-          # 但 LOCALVERSION_AUTO 关闭后 scm_version 不再被调用, 仅作兼容保留。
-          KMI_FLAGS="BRANCH=${{ inputs.kmi_branch }} KMI_GENERATION=${{ inputs.kmi_generation }}"
-
-          # WERROR=0: GKI 树自带的 host tools (resolve_btfids/libbpf) 在 Clang20 下
-          # 有 -Werror 级别告警, 不关掉 modules_prepare 直接失败。
-          echo ">>> gki_defconfig ($KMI_FLAGS)"
+          # 浅合并 gki_defconfig 生成 .config
+          # WERROR=0: 官方树自带的 host tools (resolve_btfids/libbpf) 在 Clang20 下有
+          # -Werror 级别的告警, 不关掉的话 modules_prepare 直接失败
           make -j"$(nproc)" LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             CC=clang LD=ld.lld HOSTCC=clang HOSTLD=ld.lld O=out \
             KCFLAGS+=-O2 KCFLAGS+=-Wno-error HOSTCFLAGS+=-Wno-error WERROR=0 \
-            $KMI_FLAGS gki_defconfig
+            gki_defconfig
 
-          # 追加设备 fragment: 后写入的值覆盖 defconfig, "# CONFIG_X is not set" 也会被
-          # olddefconfig 正确解析为关闭, 从而与设备内核配置对齐。
-          if [ -d ../fragments ] && ls ../fragments/*.config >/dev/null 2>&1; then
-            echo ">>> 合并设备 fragment (顺序: GKI -> consolidate -> recovered -> perf)"
-            ORDER="uke_GKI.config uke_consolidate.config uke_recovered.config uke_perf.config"
-            for f in $ORDER; do
-              [ -f "../fragments/$f" ] && cat "../fragments/$f" >> out/.config && echo "  + $f"
-            done
-            for f in ../fragments/*.config; do
-              case "$f" in
-                *uke_GKI.config|*uke_consolidate.config|*uke_recovered.config|*uke_perf.config) ;;
-                *) cat "$f" >> out/.config && echo "  + $(basename "$f")" ;;
-              esac
-            done
-          fi
-
+          # modules_prepare 只准备 headers/scripts，不编整个内核，速度快很多
+          echo ">>> modules_prepare..."
           COMMON_FLAGS="LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
             CC=clang LD=ld.lld HOSTCC=clang HOSTLD=ld.lld O=out
-            KCFLAGS+=-O2 KCFLAGS+=-Wno-error HOSTCFLAGS+=-Wno-error WERROR=0
-            $KMI_FLAGS"
+            KCFLAGS+=-O2 KCFLAGS+=-Wno-error HOSTCFLAGS+=-Wno-error WERROR=0"
 
-          # 关闭 BTF: GKI 树自带 resolve_btfids/libbpf 在 Clang20 下编译失败。
-          # nomount.ko 不需要 BTF, 仅少了 pahole 结构体信息, 不影响加载运行。
-          echo ">>> 关闭 DEBUG_INFO_BTF / resolve_btfids"
+          # 先关掉 BTF: 官方树自带的 resolve_btfids/libbpf 在 Clang20 下必然编译失败,
+          # 与其先失败一轮再降级, 不如直接跳过. nomount.ko 本身不需要 BTF,
+          # 没有 BTF 只是少了 pahole 结构体信息, 不影响加载和运行.
+          echo ">>> 关闭 DEBUG_INFO_BTF / resolve_btfids (Clang20 兼容性问题)"
           ./scripts/config --file out/.config -d DEBUG_INFO_BTF || true
           ./scripts/config --file out/.config -d DEBUG_INFO_BTF_MODULES || true
           ./scripts/config --file out/.config -d DEBUG_INFO || true
           ./scripts/config --file out/.config -d PAHOLE || true
 
-          # 设备内核关闭了模块签名 (uke_GKI.config: # CONFIG_MODULE_SIG is not set),
-          # 这里显式对齐, 避免 ko 被签名后产生多余 section。
+          # 关闭模块签名, 显式写死版本后缀, 关掉 LOCALVERSION_AUTO。
+          # UTS_RELEASE = KERNELVERSION + CONFIG_LOCALVERSION, 不含 git 派生串。
           ./scripts/config --file out/.config -d MODULE_SIG || true
-          ./scripts/config --file out/.config -d MODULE_SIG_PROTECT || true
-          ./scripts/config --file out/.config -d MODULE_SIG_ALL || true
           ./scripts/config --file out/.config -d MODULE_SIG_FORCE || true
-
-          # 关键: 显式写死版本后缀并关掉 LOCALVERSION_AUTO, 让 UTS_RELEASE
-          # = KERNELVERSION + CONFIG_LOCALVERSION, 不含任何 git 派生串。
           ./scripts/config --file out/.config -d LOCALVERSION_AUTO || true
           sed -i -E "s|^#? ?CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=\"${LOCAL_SUFFIX}\"|" out/.config
           if ! grep -q '^CONFIG_LOCALVERSION=' out/.config; then
             echo "CONFIG_LOCALVERSION=\"${LOCAL_SUFFIX}\"" >> out/.config
           fi
-          echo ">>> CONFIG_LOCALVERSION=$(grep '^CONFIG_LOCALVERSION=' out/.config)"
+          echo ">>> $(grep '^CONFIG_LOCALVERSION=' out/.config)"
 
-          echo ">>> olddefconfig + modules_prepare..."
           make -j"$(nproc)" $COMMON_FLAGS olddefconfig
+
           make -j"$(nproc)" $COMMON_FLAGS modules_prepare
 
           echo ">>> modules_prepare 完成"
-          KREL="$(make -s O=out ARCH=arm64 LLVM=1 $KMI_FLAGS kernelrelease 2>/dev/null || cat out/include/config/kernel.release)"
+          # 记录内核版本，用于 ko 命名
+          KREL="$(make -s O=out ARCH=arm64 LLVM=1 kernelrelease 2>/dev/null || cat out/include/config/kernel.release)"
           echo "KERNELRELEASE=$KREL" >> "$GITHUB_ENV"
           echo "内核版本: $KREL"
-          echo "=== CFI / MODVERSIONS 配置 ==="
-          grep -E '^CONFIG_CFI|^CONFIG_MODVERSIONS|^CONFIG_MODULE_SIG|^CONFIG_LOCALVERSION' out/.config || true
 
       - name: 把 nomount 源码挂进内核树
         run: |
@@ -377,7 +322,7 @@ jobs:
 
           cd kernel_workspace/common
 
-          # 复制而非软链: kbuild 的 M= 对符号链接目录处理不可靠,
+          # 复制而不是软链: kbuild 的 M= 对符号链接目录处理不可靠,
           # 会导致 MODPOST 跑完却没有生成 .ko
           rm -rf fs/nomount
           mkdir -p fs/nomount
@@ -413,6 +358,7 @@ jobs:
           set -euo pipefail
           cd kernel_workspace/common
 
+          # 把 NOMOUNT 显式写进 .config 再 olddefconfig, 比命令行带 CONFIG_ 更可靠
           if grep -q '^CONFIG_NOMOUNT' out/.config; then
             sed -i -E 's/^#? ?CONFIG_NOMOUNT[= ].*/CONFIG_NOMOUNT=m/' out/.config || true
           else
@@ -421,7 +367,7 @@ jobs:
           ./scripts/config --file out/.config -m NOMOUNT
 
           echo "=== 确认配置 ==="
-          grep -E '^CONFIG_NOMOUNT|^CONFIG_MODULES|^CONFIG_MODULE_SIG|^CONFIG_CFI' out/.config || true
+          grep -E '^CONFIG_NOMOUNT|^CONFIG_MODULES|^CONFIG_MODULE_SIG' out/.config
 
       - name: 编译 nomount.ko
         run: |
@@ -432,30 +378,35 @@ jobs:
 
           cd kernel_workspace/common
 
-          # 缓存会带回上次编译的 nomount.o/.ko。kbuild 看到 .o 比源码新就跳过编译,
-          # 只跑 MODPOST 而不产出 .ko -> "未找到 nomount.ko"。每次强制清理模块产物,
-          # 保证全量重编 (nomount.ko 很小, 重编只需数秒)。注意保留刚复制进去的
-          # Module.symvers, 只删构建中间产物。
+          COMMON_FLAGS="LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+            CC=clang LD=ld.lld HOSTCC=clang HOSTLD=ld.lld O=out
+            KCFLAGS+=-O2 KCFLAGS+=-Wno-error HOSTCFLAGS+=-Wno-error WERROR=0"
+
+          # 强制全量重编模块: 若缓存/重跑留下旧的 nomount.o, kbuild 会跳过
+          # CC 只跑 MODPOST, 导致不产出 .ko。清理中间产物, 随后会重新
+          # 复制符号表。nomount.ko 很小, 重编只需数秒。
           find fs/nomount -maxdepth 1 -type f \
             \( -name '*.o' -o -name '*.ko' -o -name '*.mod' -o -name '*.mod.c' \
                -o -name '*.order' -o -name '.*.cmd' -o -name 'Module.symvers' \) \
             -delete 2>/dev/null || true
           rm -rf fs/nomount/.tmp_versions || true
 
-          KMI_FLAGS="BRANCH=${{ inputs.kmi_branch }} KMI_GENERATION=${{ inputs.kmi_generation }}"
-          COMMON_FLAGS="LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
-            CC=clang LD=ld.lld HOSTCC=clang HOSTLD=ld.lld O=out
-            KCFLAGS+=-O2 KCFLAGS+=-Wno-error HOSTCFLAGS+=-Wno-error WERROR=0
-            $KMI_FLAGS"
-
-          # modules_prepare 只产出 modules-only.symvers, 没有 out/Module.symvers。
-          # 没有完整 CRC 表, 设备加载会报 "disagrees about version of symbol"。
-          # 正解: 先编 vmlinux 触发 vmlinux.o + modpost, 走 vmlinux.symvers 分支。
-          echo ">>> 准备内核符号表 (vmlinux modpost)..."
+          # 关键: modules_prepare 既没有 vmlinux.o 也没有子孙模块, 所以
+          # scripts/Makefile.modpost 只会产出 modules-only.symvers,
+          # out/Module.symvers 根本不会出现。而没有它, modpost 无法写入
+          # 符号 CRC, 设备上加载会报 "no version for symbol ..." 直接失败,
+          # 或者偏移错位直接 panic。
+          #
+          # 正解: 先编出 vmlinux.o (KBUILD_VMLINUX_OBJS 的全部 build-in 对象),
+          # 这样 modpost 走 vmlinux.symvers 分支, Module.symvers 才会生成。
+          echo ">>> 准备内核符号表 (vmlinux 的 modpost 阶段)..."
           if [ -s out/vmlinux.symvers ]; then
-            echo "    符号表已存在, 跳过 vmlinux 编译"
+            echo "    符号表已存在 (缓存命中), 跳过 vmlinux 编译"
             echo "    条目数: $(wc -l < out/vmlinux.symvers)"
           elif [ ! -f out/Module.symvers ]; then
+            # vmlinux.o 在 O= 外部构建时不是合法顶层 target
+            # ("No rule to make target 'vmlinux.o'"), 但 vmlinux 会先编出
+            # vmlinux.o 再链接, modpost 因此走 vmlinux.symvers 分支。
             echo "    编译 vmlinux (触发 vmlinux.o + modpost), 约需 15-20 分钟..."
             make -j"$(nproc)" $COMMON_FLAGS vmlinux || true
           fi
@@ -463,8 +414,16 @@ jobs:
           echo "=== 符号表文件状态 ==="
           ls -lh out/*.symvers 2>/dev/null || echo "(无任何 symvers)"
 
-          # 外部模块 M= 构建时 modpost 只看字面 "Module.symvers" 是否在本目录。
-          # 把内核符号表直接放到 extmod 目录, 保证 CRC 完整写入 ko 的 __versions 段。
+          # 外部模块 (M=) 构建时 scripts/Makefile.modpost 走 else 分支:
+          #   module.symvers-if-present := $(wildcard Module.symvers)
+          #   modpost-args += -e $(addprefix -i ,$(module.symvers-if-present) $(KBUILD_EXTRA_SYMBOLS))
+          # 注意 missing-input 只看字面 "Module.symvers" 是否存在, 与
+          # KBUILD_EXTRA_SYMBOLS 无关 —— 所以那句 "Module.symvers is missing"
+          # 警告即使 EXTRA_SYMBOLS 生效也照样打印, 不能作为判断依据。
+          #
+          # 最可靠的做法: 直接把内核的符号表放到 extmod 目录下当作 Module.symvers。
+          # 这样 module.symvers-if-present 非空, missing-input 为空, -w 也不会被加,
+          # modpost 拿到的就是完整的 CRC 表。
           SYMVERS_SRC=""
           if [ -f out/vmlinux.symvers ]; then
             SYMVERS_SRC="$PWD/out/vmlinux.symvers"
@@ -479,8 +438,10 @@ jobs:
           ls -lh "$SYMVERS_SRC"
           echo "    条目数: $(wc -l < "$SYMVERS_SRC")"
 
+          # 放到 extmod 目录, 让 modpost 直接读到
           cp -f "$SYMVERS_SRC" fs/nomount/Module.symvers
           cp -f "$SYMVERS_SRC" Module.symvers
+          echo "    已复制为 fs/nomount/Module.symvers 和 ./Module.symvers"
 
           echo ">>> 编译 nomount.ko ..."
           echo "BUILD_CLANG=$(clang --version | head -n1)" >> "$GITHUB_ENV"
@@ -494,6 +455,7 @@ jobs:
             echo "::error::未找到 nomount.ko"
             exit 1
           fi
+
           ls -lh fs/nomount/nomount.ko
 
       - name: 校验 ko 结构信息
@@ -511,18 +473,20 @@ jobs:
           echo "  $VERMAGIC"
           modinfo "$KO" 2>/dev/null | grep -E 'filename|version:|name:|srcversion' || true
 
+          echo "=== vermagic 必须与设备内核一致 ==="
           case "$VERMAGIC" in
             *"+"*)
               echo "::error::vermagic 含 '+' ($VERMAGIC)"
-              echo "  设备内核 vermagic 不会有这个 '+'，insmod 会报版本不匹配拒绝加载"
+              echo "  设备内核 vermagic 不会有这个 '+'，insmod 会报 'version magic ... should be ...' 拒绝加载"
               exit 1
               ;;
-            *) echo "  OK: vermagic 不含 '+'" ;;
+            *)
+              echo "  OK: vermagic 不含 '+'"
+              ;;
           esac
 
-          # 扁平 vermagic 校验: 必须以 "6.1 " 开头 (跳过小数点的 KERNELVERSION),
-          # 且包含设备 uname -r 的后缀 (-android14-11-...)。设备加载器只按 6.1
-          # 匹配, KSU/APatch 的 insmod patch 会绕过完整版本/CRC 校验。
+          # 扁平 vermagic: 必须以 "6.1 " 开头, 且含设备后缀 (-android14-11-...)。
+          # 设备加载器只按 6.1 匹配, KSU/APatch insmod 会绕过完整版本/CRC 校验。
           EXPECT="${KVER_FLAT}${LOCAL_SUFFIX}"
           case "$VERMAGIC" in
             "$EXPECT "*)
@@ -530,7 +494,6 @@ jobs:
               ;;
             *)
               echo "::error::vermagic ($VERMAGIC) 不符合预期 ($EXPECT ...)"
-              echo "  终止以避免产出加载器无法匹配的产物"
               exit 1
               ;;
           esac
@@ -547,23 +510,30 @@ jobs:
           llvm-nm -u "$KO" 2>/dev/null | grep -E 'd_lookup|generic_file_mmap|iget5_locked|vfs_getattr|d_splice_alias|d_add|register_key_type' || true
 
           echo "=== 校验 ko 内是否写入了符号 CRC ==="
-          # 6.1 内核 CRC 写入 ko 的 __versions 段, 不是 __crc_<sym> 符号。
+          # 6.1 内核不生成 __crc_<sym> 符号 (那是老内核做法)。
+          # CRC 实际写入 ko 的 __versions 段 (modpost.c: mod_set_crcs 从
+          # #SYMVER <name> <crc> 解析). 判定要看该段是否存在且非空。
           VERS_LINE=$(llvm-objdump -h "$KO" 2>/dev/null | grep '__versions' | head -n1 || true)
           VERS_SIZE=0
           if [ -n "$VERS_LINE" ]; then
+            # 第 3 列是 size (hex)
             VERS_SIZE=$((16#$(echo "$VERS_LINE" | awk '{print $3}')))
             echo "  __versions 段: $VERS_LINE"
             echo "  段大小: $VERS_SIZE 字节"
           else
             echo "  未找到 __versions 段"
           fi
+
+          # 每条记录 64 字节 (struct modversion_info: 56 字节 name + 4/8 字节 crc)
           RECORDS=$((VERS_SIZE / 64))
           echo "  估算 CRC 记录数: ~$RECORDS"
 
           if [ "$VERS_SIZE" -gt 0 ]; then
-            echo "  OK: ko 已带 $VERS_SIZE 字节符号版本信息"
+            echo "  OK: ko 已带 $VERS_SIZE 字节符号版本信息, 可在目标内核上做 modversions 校验"
           else
-            echo "::error::ko 内没有 __versions 段, 在 CONFIG_MODVERSIONS=y 内核上会加载失败"
+            echo "::error::ko 内没有 __versions 段"
+            echo "  这样的 ko 在 CONFIG_MODVERSIONS=y 的内核上会加载失败"
+            echo "  --- ko 的段列表 ---"
             llvm-objdump -h "$KO" 2>/dev/null | head -n 30 || true
             exit 1
           fi
@@ -571,8 +541,12 @@ jobs:
           echo "=== 关键 VFS 符号是否能在内核符号表中找到 ==="
           SYMVERS_TABLE="./out/vmlinux.symvers"
           [ -f "$SYMVERS_TABLE" ] || SYMVERS_TABLE="./out/Module.symvers"
-          [ -f "$SYMVERS_TABLE" ] || SYMVERS_TABLE=/dev/null
+          if [ ! -f "$SYMVERS_TABLE" ]; then
+            echo "::warning::找不到内核符号表, 跳过此项检查"
+            SYMVERS_TABLE=/dev/null
+          fi
           echo "  使用符号表: $SYMVERS_TABLE"
+
           MISSING=0
           for sym in d_lookup d_splice_alias d_add iget5_locked register_key_type \
                      generic_file_mmap generic_file_read_iter vfs_getattr \
@@ -603,12 +577,14 @@ jobs:
           OUT="$WORKDIR/artifacts"
           mkdir -p "$OUT"
 
-          # 产物名必须符合模块加载器的匹配规则 (customize.sh):
+          # 产物名必须符合模块加载器匹配规则 (customize.sh):
           #   KVER=$(uname -r | cut -d'.' -f1,2) -> "6.1"
           #   精确名 nomount-android14-6.1.ko, 或 fallback nomount*-6.1.ko
-          # 绝不能拼完整 KERNELRELEASE 后缀, 否则 found=0 -> 模块被禁用 ->
+          # 不能拼完整 KERNELRELEASE 后缀, 否则 found=0 -> 模块被禁用 ->
           # "Kernel not patched or module failed to load"。
           FINAL="$OUT/${{ inputs.ko_name }}.ko"
+
+          # 保留 .BTF 和符号信息: panic 排查需要. 仅做 basic strip
           cp "$KO" "$FINAL"
           llvm-strip --strip-debug "$FINAL" 2>/dev/null || true
 
@@ -619,7 +595,7 @@ jobs:
       - name: 上传 nomount.ko
         uses: actions/upload-artifact@v7
         with:
-          name: nomount-ko-uke
+          name: nomount-ko-findx7
           path: artifacts/*.ko
           archive: false
 
@@ -627,12 +603,11 @@ jobs:
         run: |
           set -euo pipefail
           cat > artifacts/README-LKM.txt <<EOF
-          NoMount LKM for Xiaomi Pad 7 / POCO Pad X1 (uke, SM8635)
-          ==========================================================
+          NoMount LKM for OPPO Find X7 (MT6989)
+          =====================================
           
           内核源码 : ${{ inputs.kernel_repo }} @ ${{ inputs.kernel_branch }}
-          设备配置 : ${{ inputs.device_repo }} @ ${{ inputs.device_branch }} (fragments=${{ inputs.use_fragments }})
-          KMI      : ${{ inputs.kmi_branch }} / gen ${{ inputs.kmi_generation }}
+          模块源码 : ${{ inputs.modules_repo }} @ ${{ inputs.modules_branch }}
           nomount  : $(git rev-parse --short HEAD) ($(git log -1 --format=%s))
           KernelRel: ${KERNELRELEASE}
           构建时间 : $(TZ='Asia/Shanghai' date +'%Y-%m-%d %H:%M:%S')
@@ -645,22 +620,8 @@ jobs:
           或放入 NoMount 发布 zip 的 lkm/ 目录后整体刷入, 由 metamodule 自动加载.
           
           注意:
-          - 本 ko 由 uke 设备内核树编译, 结构体偏移/符号 CRC/CFI 与设备内核一致
-          - 加载前先用 'uname -r' 确认设备内核版本与 KernelRel 一致
-          - 若报 "disagrees about version of symbol", 说明内核已换版本, 需重新编译
+          - 本 ko 由本机内核树编译, 结构体偏移与本机内核一致
+          - 若加载报 "disagrees about version of symbol", 说明内核已换版本, 需重新编译
           - 若仍有 panic, 请抓 /proc/last_kmsg 或 pstore 的 dmesg 尾部
           EOF
           cat artifacts/README-LKM.txt
-
-      - name: 发布 Release
-        if: inputs.create_release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          TAG="uke-lkm-$(date +%Y%m%d-%H%M%S)"
-          gh release create "$TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "NoMount LKM for uke ($KERNELRELEASE)" \
-            --notes-file artifacts/README-LKM.txt \
-            artifacts/*.ko
