@@ -428,6 +428,11 @@ jobs:
               echo "::error::syncconfig 后 $k 被重置"; exit 1; }
           done
 
+          # uke (LineageOS sm8635) 树未随源码提供 abi_symbollist.raw,
+          # 但设备 config 的 ABI/unused-symbols 选项让 autoksyms 需要它。
+          # 建空文件即可通过 (我们只编外部模块, 不做 ABI 校验)。
+          [ -f abi_symbollist.raw ] || : > abi_symbollist.raw
+
           make -j"$(nproc)" $FLAGS modules_prepare
 
           echo "=== 确认 auto.conf 里 NOMOUNT 已生效 ==="
