@@ -530,8 +530,8 @@ jobs:
               ;;
           esac
           if [ -n "${{ inputs.target_kernelrelease }}" ]; then
-            DEV_SUFFIX="-${{ inputs.target_kernelrelease }}" ; DEV_SUFFIX="${DEV_SUFFIX#*-}"
-            DEV_SUFFIX="-${DEV_SUFFIX}"
+            TARGET="${{ inputs.target_kernelrelease }}"
+            DEV_SUFFIX="-${TARGET#*-}"
             case "$VERMAGIC" in
               *"$DEV_SUFFIX"*) echo "  OK: vermagic 后缀匹配设备 $DEV_SUFFIX" ;;
               *) echo "::error::vermagic 后缀与设备不匹配 ($DEV_SUFFIX), 加载会被拒绝"; exit 1 ;;

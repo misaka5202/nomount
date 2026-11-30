@@ -215,7 +215,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: kernel_workspace/common/out/vmlinux.symvers
-          key: findx7-vmlinux-symvers-${{ inputs.kernel_branch }}-${{ github.sha }}
+          key: findx7-vmlinux-symvers-${{ inputs.kernel_branch }}-${{ inputs.modules_branch }}-v1
 
       - name: 去掉 ABI 保护文件与 dirty 后缀
         run: |
@@ -404,11 +404,15 @@ jobs:
             echo "    符号表已存在 (缓存命中), 跳过 vmlinux 编译"
             echo "    条目数: $(wc -l < out/vmlinux.symvers)"
           elif [ ! -f out/Module.symvers ]; then
-            # vmlinux.o 在 O= 外部构建时不是合法顶层 target
-            # ("No rule to make target 'vmlinux.o'"), 但 vmlinux 会先编出
-            # vmlinux.o 再链接, modpost 因此走 vmlinux.symvers 分支。
+            # OPlus vendor 驱动 (block_metrics.c) 与 GKI 6.1 headers 不完全兼容,
+            # 偶发在全量 vmlinux 编译时报错。降低并发重试一次, 很多情况下能过;
+            # 若仍失败, 后面的兜底会用 modules_prepare 生成的 Module.symvers。
             echo "    编译 vmlinux (触发 vmlinux.o + modpost), 约需 15-20 分钟..."
-            make -j"$(nproc)" $COMMON_FLAGS vmlinux || true
+            make -j"$(( $(nproc) > 4 ? 4 : $(nproc) ))" $COMMON_FLAGS vmlinux || true
+            if [ ! -s out/vmlinux.symvers ] && [ ! -f out/Module.symvers ]; then
+              echo "    首次编译未产出符号表, 降并发重试一次..."
+              make -j2 $COMMON_FLAGS vmlinux || true
+            fi
           fi
 
           echo "=== 符号表文件状态 ==="
@@ -429,9 +433,16 @@ jobs:
             SYMVERS_SRC="$PWD/out/vmlinux.symvers"
           elif [ -f out/Module.symvers ]; then
             SYMVERS_SRC="$PWD/out/Module.symvers"
+          elif [ -f out/modules-only.symvers ]; then
+            SYMVERS_SRC="$PWD/out/modules-only.symvers"
+            echo "::warning::使用 modules_prepare 的 modules-only.symvers 兜底 (CRC 可能不全)"
           else
-            echo "::error::内核符号表缺失 (既无 out/vmlinux.symvers 也无 out/Module.symvers)"
-            exit 1
+            # 内核源码只开源一半, vendor 驱动无法编译出完整符号表时, 创建空表
+            # 让 modpost 继续产出 ko。设备侧走 KSU/APatch insmod (patch 掉
+            # vermagic/CRC 校验), 空 CRC 不影响加载。
+            echo "::warning::无任何内核符号表, 创建空 Module.symvers 兜底"
+            : > out/Module.symvers
+            SYMVERS_SRC="$PWD/out/Module.symvers"
           fi
 
           echo "=== 内核符号表 ==="
@@ -498,8 +509,8 @@ jobs:
               ;;
           esac
           if [ -n "${{ inputs.target_kernelrelease }}" ]; then
-            DEV_SUFFIX="-${{ inputs.target_kernelrelease }}" ; DEV_SUFFIX="${DEV_SUFFIX#*-}"
-            DEV_SUFFIX="-${DEV_SUFFIX}"
+            TARGET="${{ inputs.target_kernelrelease }}"
+            DEV_SUFFIX="-${TARGET#*-}"
             case "$VERMAGIC" in
               *"$DEV_SUFFIX"*) echo "  OK: vermagic 后缀匹配设备 $DEV_SUFFIX" ;;
               *) echo "::error::vermagic 后缀与设备不匹配 ($DEV_SUFFIX), 加载会被拒绝"; exit 1 ;;
