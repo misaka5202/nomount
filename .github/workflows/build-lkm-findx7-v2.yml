@@ -251,16 +251,23 @@ jobs:
           # 原版又在 NOMOUNT 步骤 -d LOCALVERSION_AUTO 且 sed 掉 scm 拼接,
           # 最终 vermagic 退化成裸 "6.1.134", 设备 insmod 会被拒绝。
           # 正解: 显式写 CONFIG_LOCALVERSION + 关 LOCALVERSION_AUTO, 绕开 git。
-          KVER="$(awk '/^VERSION = /{v=$3}/^PATCHLEVEL = /{p=$3}/^SUBLEVEL = /{s=$3}END{print v"."p"."s}' Makefile)"
+          # 用户要求: 编译为 6.1, 跳过小数点后的小版本 (设备 6.1.157 与本树
+          # 6.1.134 不同, 源码只开源一半无法精确对齐 CRC)。做法: 清空 Makefile
+          # 的 SUBLEVEL 使 KERNELVERSION="6.1"; LOCALVERSION 取设备 uname -r
+          # 第一个 '-' 起的后缀。最终 vermagic = "6.1-android14-11-..."。
+          sed -i -E 's/^SUBLEVEL[[:space:]]*=.*/SUBLEVEL =/' Makefile
+          KVER="$(awk '/^VERSION = /{v=$3}/^PATCHLEVEL = /{p=$3}END{print v"."p}' Makefile)"
           TARGET_REL="${{ inputs.target_kernelrelease }}"
           if [ -n "$TARGET_REL" ]; then
-            LOCAL_SUFFIX="${TARGET_REL#$KVER}"
+            LOCAL_SUFFIX="${TARGET_REL#*-}"
+            LOCAL_SUFFIX="-${LOCAL_SUFFIX}"
             echo ">>> 使用设备 uname -r 后缀: $LOCAL_SUFFIX"
           else
             echo "::error::必须提供 target_kernelrelease (设备实际 uname -r), 否则 vermagic 无法与设备一致"
             exit 1
           fi
-          echo ">>> 目标 KERNELRELEASE: ${KVER}${LOCAL_SUFFIX}"
+          echo ">>> KERNELVERSION=$KVER, 目标 vermagic: ${KVER}${LOCAL_SUFFIX}"
+          echo "KVER_FLAT=$KVER" >> "$GITHUB_ENV"
           echo "LOCAL_SUFFIX=$LOCAL_SUFFIX" >> "$GITHUB_ENV"
 
           # 浅合并 gki_defconfig 生成 .config
@@ -478,23 +485,26 @@ jobs:
               ;;
           esac
 
-          # 必须完整匹配 KERNELRELEASE (含 -android14-11-<hash> 后缀)。
-          # 只比裸版本号会放过退化的 "6.1.134", 那种 ko 在设备上会被拒绝。
+          # 扁平 vermagic: 必须以 "6.1 " 开头, 且含设备后缀 (-android14-11-...)。
+          # 设备加载器只按 6.1 匹配, KSU/APatch insmod 会绕过完整版本/CRC 校验。
+          EXPECT="${KVER_FLAT}${LOCAL_SUFFIX}"
           case "$VERMAGIC" in
-            *"$KERNELRELEASE"*)
-              echo "  OK: vermagic 完整包含 $KERNELRELEASE"
+            "$EXPECT "*)
+              echo "  OK: vermagic = $EXPECT (扁平版本, 设备按 6.1 匹配)"
               ;;
             *)
-              echo "::error::vermagic ($VERMAGIC) 不含完整 KERNELRELEASE ($KERNELRELEASE)"
-              echo "  该 ko 在设备上会被 insmod 拒绝, 终止以避免产出不可用产物"
+              echo "::error::vermagic ($VERMAGIC) 不符合预期 ($EXPECT ...)"
               exit 1
               ;;
           esac
-          TARGET="${{ inputs.target_kernelrelease }}"
-          case "$VERMAGIC" in
-            *"$TARGET"*) echo "  OK: vermagic 匹配设备内核 $TARGET" ;;
-            *) echo "::error::vermagic 与设备内核 $TARGET 不一致, 加载会被拒绝"; exit 1 ;;
-          esac
+          if [ -n "${{ inputs.target_kernelrelease }}" ]; then
+            DEV_SUFFIX="-${{ inputs.target_kernelrelease }}" ; DEV_SUFFIX="${DEV_SUFFIX#*-}"
+            DEV_SUFFIX="-${DEV_SUFFIX}"
+            case "$VERMAGIC" in
+              *"$DEV_SUFFIX"*) echo "  OK: vermagic 后缀匹配设备 $DEV_SUFFIX" ;;
+              *) echo "::error::vermagic 后缀与设备不匹配 ($DEV_SUFFIX), 加载会被拒绝"; exit 1 ;;
+            esac
+          fi
 
           echo "=== 依赖的 VFS 符号 (抽样) ==="
           llvm-nm -u "$KO" 2>/dev/null | grep -E 'd_lookup|generic_file_mmap|iget5_locked|vfs_getattr|d_splice_alias|d_add|register_key_type' || true
