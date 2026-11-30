@@ -14,25 +14,25 @@ on:
   workflow_dispatch:
     inputs:
       kernel_repo:
-        description: 'uke 内核源码仓库 (原 Xiaomi-Pad-7-Development 树已删除, 迁至 LineageOS)'
+        description: 'uke 内核源码仓库 (小米官方 OSS 树, 与设备同源)'
         required: false
         type: string
-        default: 'LineageOS/android_kernel_xiaomi_sm8635'
+        default: 'MiCode/Xiaomi_Kernel_OpenSource'
       kernel_branch:
         description: 'uke 内核源码分支'
         required: false
         type: string
-        default: 'lineage-24.0'
+        default: 'uke-v-oss'
       modules_repo:
-        description: 'uke 内核模块仓库'
+        description: 'uke 内核模块仓库 (官方 OSS 树无独立 module 仓库时留空)'
         required: false
         type: string
-        default: 'LineageOS/android_kernel_xiaomi_sm8635-modules'
+        default: ''
       modules_branch:
         description: 'uke 内核模块分支'
         required: false
         type: string
-        default: 'lineage-24.0'
+        default: ''
       nomount_ref:
         description: 'nomount 源码版本(留空用当前分支)'
         required: false
@@ -188,25 +188,30 @@ jobs:
               "https://github.com/${{ inputs.kernel_repo }}/archive/refs/heads/${{ inputs.kernel_branch }}.zip" \
               common.zip
             unzip -q -o common.zip
-            mv "$(find . -maxdepth 1 -type d -name 'android_kernel_*' | head -n1)" common
+            # 顶层目录名随仓库而异 (android_kernel_* / Xiaomi_Kernel_OpenSource-*),
+            # 按"含 Makefile 的唯一顶层目录"定位, 不依赖固定前缀。
+            KSRCDIR="$(for d in */; do [ -f "${d}Makefile" ] && echo "${d%/}" && break; done)"
+            [ -n "$KSRCDIR" ] || { echo "::error::解压后找不到内核源码目录"; exit 1; }
+            mv "$KSRCDIR" common
             rm -f common.zip
 
-            echo ">>> 下载 OPPO 模块仓库"
-            fetch modules \
-              "https://github.com/${{ inputs.modules_repo }}/archive/refs/heads/${{ inputs.modules_branch }}.zip" \
-              modules.zip
-            unzip -q -o modules.zip
-            MODSRC="$(find . -maxdepth 1 -type d -name 'android_kernel*modules*' | head -n1)"
-            if [ -n "$MODSRC" ]; then mv "$MODSRC" modules; else mkdir -p modules; fi
-            rm -f modules.zip
-
-            # uke (Xiaomi sm8635) 树无 oplus 符号链接, vendor 可能不存在
-            if [ -d modules/vendor ]; then
-              cp -r modules/vendor vendor
+            # 小米官方 OSS 树自带全部源码, 无独立 module 仓库; 仅当显式提供时才拉 vendor
+            if [ -n "${{ inputs.modules_repo }}" ]; then
+              echo ">>> 下载模块仓库"
+              fetch modules \
+                "https://github.com/${{ inputs.modules_repo }}/archive/refs/heads/${{ inputs.modules_branch }}.zip" \
+                modules.zip
+              unzip -q -o modules.zip
+              MODSRC="$(for d in */; do case "${d%/}" in common|vendor) continue;; esac; echo "${d%/}" && break; done)"
+              if [ -n "$MODSRC" ]; then mv "$MODSRC" modules; else mkdir -p modules; fi
+              rm -f modules.zip
+              if [ -d modules/vendor ]; then
+                cp -r modules/vendor vendor
+              fi
+              rm -rf modules
             else
-              echo ">>> uke 树无 vendor/oplus, 跳过 vendor 复制"
+              echo ">>> 未提供模块仓库, 跳过 vendor (官方 OSS 树自带源码)"
             fi
-            rm -rf modules
           fi
 
           echo ">>> vendor: $(du -sh vendor 2>/dev/null | cut -f1)"
