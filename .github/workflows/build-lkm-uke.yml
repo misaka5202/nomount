@@ -277,20 +277,28 @@ jobs:
           # 会把这个错误串写进 UTS_RELEASE, vermagic 与设备内核对不上。
           # 正解: 显式设置 CONFIG_LOCALVERSION + 关闭 LOCALVERSION_AUTO,
           # 完全绕开 git 探测。
-          KVER="$(awk '/^VERSION = /{v=$3}/^PATCHLEVEL = /{p=$3}/^SUBLEVEL = /{s=$3}END{print v"."p"."s}' Makefile)"
+          # 用户要求: 编译为 6.1, 跳过小数点后的小版本 (设备侧 6.1.138/6.1.157
+          # 与本树 6.1.182 不同, 源码又只开源一半, 无法精确对齐 CRC)。
+          # 做法: 清空 Makefile 的 SUBLEVEL, 使 KERNELVERSION = "6.1";
+          #       LOCALVERSION 取设备 uname -r 第一个 '-' 起的后缀。
+          # 最终 vermagic = "6.1-android14-11-...", 设备侧只按 6.1 匹配。
+          sed -i -E 's/^SUBLEVEL[[:space:]]*=.*/SUBLEVEL =/' Makefile
+          KVER="$(awk '/^VERSION = /{v=$3}/^PATCHLEVEL = /{p=$3}/^SUBLEVEL =/{s=$3}END{print v"."p}' Makefile)"
           TARGET_REL="${{ inputs.target_kernelrelease }}"
           if [ -n "$TARGET_REL" ]; then
-            LOCAL_SUFFIX="${TARGET_REL#$KVER}"
+            # 从第一个 '-' 起取后缀, 与编译树小版本无关
+            LOCAL_SUFFIX="${TARGET_REL#*-}"
+            LOCAL_SUFFIX="-${LOCAL_SUFFIX}"
             echo ">>> 使用设备 uname -r 后缀: $LOCAL_SUFFIX"
           else
-            # fallback: 从内核仓库 API 取分支 HEAD 前 12 位当 hash
             KHASH="$(curl -fsSL "https://api.github.com/repos/${{ inputs.kernel_repo }}/commits/${{ inputs.kernel_branch }}" \
               | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"][:12])' 2>/dev/null || echo unknown)"
             ANDROID_REL="$(echo '${{ inputs.kmi_branch }}' | sed -E 's/-[0-9]+\.[0-9]+$//')"
             LOCAL_SUFFIX="-$ANDROID_REL-${{ inputs.kmi_generation }}-g$KHASH"
             echo ">>> 未提供设备 uname -r, fallback 后缀: $LOCAL_SUFFIX"
           fi
-          echo ">>> 目标 KERNELRELEASE: ${KVER}${LOCAL_SUFFIX}"
+          echo ">>> KERNELVERSION=$KVER, 目标 vermagic: ${KVER}${LOCAL_SUFFIX}"
+          echo "KVER_FLAT=$KVER" >> "$GITHUB_ENV"
           echo "LOCAL_SUFFIX=$LOCAL_SUFFIX" >> "$GITHUB_ENV"
 
           # BRANCH/KMI_GENERATION 仍传给 setlocalversion (android_release/kmi 逻辑),
@@ -512,26 +520,26 @@ jobs:
             *) echo "  OK: vermagic 不含 '+'" ;;
           esac
 
-          # 必须完整匹配 KERNELRELEASE (含 -android14-11-<hash> 后缀)。
-          # 只比裸版本号会放过 "6.1.182" 这种退化 vermagic, 那种 ko 在设备上
-          # insmod 会被 "version magic should be ..." 直接拒绝。
+          # 扁平 vermagic 校验: 必须以 "6.1 " 开头 (跳过小数点的 KERNELVERSION),
+          # 且包含设备 uname -r 的后缀 (-android14-11-...)。设备加载器只按 6.1
+          # 匹配, KSU/APatch 的 insmod patch 会绕过完整版本/CRC 校验。
+          EXPECT="${KVER_FLAT}${LOCAL_SUFFIX}"
           case "$VERMAGIC" in
-            *"$KERNELRELEASE"*)
-              echo "  OK: vermagic 完整包含 $KERNELRELEASE"
+            "$EXPECT "*)
+              echo "  OK: vermagic = $EXPECT (扁平版本, 设备按 6.1 匹配)"
               ;;
             *)
-              echo "::error::vermagic ($VERMAGIC) 不含完整 KERNELRELEASE ($KERNELRELEASE)"
-              echo "  该 ko 在设备上会被 insmod 拒绝, 终止以避免产出不可用产物"
+              echo "::error::vermagic ($VERMAGIC) 不符合预期 ($EXPECT ...)"
+              echo "  终止以避免产出加载器无法匹配的产物"
               exit 1
               ;;
           esac
-
-          # 用户提供了设备 uname -r 时, 以它为准做最终校验
           if [ -n "${{ inputs.target_kernelrelease }}" ]; then
-            TARGET="${{ inputs.target_kernelrelease }}"
+            DEV_SUFFIX="-${{ inputs.target_kernelrelease }}" ; DEV_SUFFIX="${DEV_SUFFIX#*-}"
+            DEV_SUFFIX="-${DEV_SUFFIX}"
             case "$VERMAGIC" in
-              *"$TARGET"*) echo "  OK: vermagic 匹配设备内核 $TARGET" ;;
-              *) echo "::error::vermagic 与设备内核 $TARGET 不一致, 加载会被拒绝"; exit 1 ;;
+              *"$DEV_SUFFIX"*) echo "  OK: vermagic 后缀匹配设备 $DEV_SUFFIX" ;;
+              *) echo "::error::vermagic 后缀与设备不匹配 ($DEV_SUFFIX), 加载会被拒绝"; exit 1 ;;
             esac
           fi
 
